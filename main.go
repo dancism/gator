@@ -1,14 +1,21 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/dancism/gator/internal/config"
+	"github.com/dancism/gator/internal/database"
+	"github.com/google/uuid"
+	_ "github.com/lib/pq"
 )
 
 type state struct {
 	conf *config.Config
+	db   *database.Queries
 }
 
 type command struct {
@@ -39,7 +46,11 @@ func (c *commands) register(name string, f func(*state, command) error) {
 
 func handlerLogin(s *state, cmd command) error {
 	if len(cmd.args) < 1 {
-		return fmt.Errorf("No username Provided\n")
+		fmt.Printf("No username Provided\n")
+		os.Exit(1)
+	}
+	if _, err := s.db.GetUser(context.Background(), cmd.args[1]); err != nil {
+		fmt.Printf("No such user with name: %s registerd\n", cmd.args[1])
 		os.Exit(1)
 	}
 	err := s.conf.SetUser(cmd.args[1])
@@ -50,14 +61,52 @@ func handlerLogin(s *state, cmd command) error {
 	return nil
 }
 
+func handlerRegister(s *state, cmd command) error {
+	if len(cmd.args) < 1 {
+		fmt.Printf("No username Provided\n")
+		os.Exit(1)
+	}
+	username := cmd.args[1]
+	if _, err := s.db.GetUser(context.Background(), username); err == nil {
+		fmt.Printf("User already registered\n")
+		os.Exit(1)
+	}
+
+	id := uuid.New()
+	created_at := time.Now()
+	updated_at := time.Now()
+
+	s.db.CreateUser(context.Background(), database.CreateUserParams{
+		ID:        id,
+		Name:      username,
+		CreatedAt: sql.NullTime{Time: created_at, Valid: true},
+		UpdatedAt: sql.NullTime{Time: updated_at, Valid: true},
+	})
+
+	err := s.conf.SetUser(cmd.args[1])
+	if err != nil {
+		return err
+	}
+	fmt.Printf("User %v has registered and been set\n", cmd.args[1])
+	return nil
+}
+
 var commandos commands
 
 func main() {
 	conf := config.Read()
-	status := state{&conf}
+	status := state{&conf, nil}
+	db, err := sql.Open("postgres", status.conf.DbURL)
+	if err != nil {
+		fmt.Printf("DB Connection cannot be established\n")
+		os.Exit(1)
+	}
+	dbQueries := database.New(db)
+	status = state{&conf, dbQueries}
 
 	commandos.commands = make(map[string]func(*state, command) error)
 	commandos.register("login", handlerLogin)
+	commandos.register("register", handlerRegister)
 
 	args := os.Args
 	if len(args) < 2 {
