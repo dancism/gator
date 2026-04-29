@@ -106,6 +106,26 @@ func handlerReset(s *state, cmd command) error {
 	return nil
 }
 
+func handlerGetUsers(s *state, cmd command) error {
+	if len(cmd.args) > 1 {
+		fmt.Printf("Too many arguments\n")
+		os.Exit(1)
+	}
+	if users, err := s.db.GetUsers(context.Background()); err != nil {
+		fmt.Printf("Could not get users from table, error: %v\n", err)
+		os.Exit(1)
+	} else {
+		for _, v := range users {
+			if s.conf.CurrentUserName == v {
+				fmt.Printf("* %v (current)\n", v)
+			} else {
+				fmt.Printf("* %v\n", v)
+			}
+		}
+	}
+	return nil
+}
+
 var commandos commands
 
 func main() {
@@ -123,12 +143,13 @@ func main() {
 	commandos.register("login", handlerLogin)
 	commandos.register("register", handlerRegister)
 	commandos.register("reset", handlerReset)
+	commandos.register("users", handlerGetUsers)
 
 	args := os.Args
 	if len(args) < 2 {
 		fmt.Println("Not enough arguments were provided")
 		os.Exit(1)
-	} else if args[1] != "reset" && len(args) < 3 {
+	} else if (args[1] != "reset") && (args[1] != "users") && (len(args) < 3) {
 		fmt.Println("A username is required")
 		os.Exit(1)
 	} else {
