@@ -122,7 +122,11 @@ func handlerReset(s *state, cmd command) error {
 		fmt.Printf("Could not reset users table, error: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("Users table has been dropped\n")
+	if err := s.db.DropFeeds(context.Background()); err != nil {
+		fmt.Printf("Could not reset feeds table, error: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Users and feeds table has been dropped\n")
 	return nil
 }
 
@@ -156,6 +160,40 @@ func handlerFetchFeed(s *state, cmd command) error {
 		fmt.Printf("error fetching feed: %v\n", err)
 	}
 	fmt.Print(feed)
+	return nil
+}
+
+func handlerAddFeed(s *state, cmd command) error {
+	if len(cmd.args) < 2 {
+		fmt.Printf("Not enough arguments provided\n")
+		os.Exit(1)
+	}
+	user, err := s.db.GetUser(context.Background(), s.conf.CurrentUserName)
+	if err != nil {
+		fmt.Printf("User not found, perhaps not logged in\n")
+		os.Exit(1)
+	}
+	name := cmd.args[1]
+	url := cmd.args[2]
+	var empty_url database.Feed
+	feed, err := s.db.GetFeed(context.Background(), url)
+	if feed != empty_url {
+		fmt.Printf("Feed already added\n")
+		os.Exit(1)
+	}
+	id := uuid.New()
+	created_at := time.Now()
+	updated_at := time.Now()
+
+	s.db.AddFeed(context.Background(), database.AddFeedParams{
+		ID:        id,
+		Name:      name,
+		CreatedAt: sql.NullTime{Time: created_at, Valid: true},
+		UpdatedAt: sql.NullTime{Time: updated_at, Valid: true},
+		Url:       url,
+		UserID:    uuid.NullUUID{UUID: user.ID, Valid: true},
+	})
+	fmt.Printf("Feed %v has been added for the user %v\n", cmd.args[1], user.Name)
 	return nil
 }
 
@@ -204,12 +242,13 @@ func main() {
 	commandos.register("reset", handlerReset)
 	commandos.register("users", handlerGetUsers)
 	commandos.register("agg", handlerFetchFeed)
+	commandos.register("addfeed", handlerAddFeed)
 
 	args := os.Args
 	if len(args) < 2 {
 		fmt.Println("Not enough arguments were provided")
 		os.Exit(1)
-	} else if (args[1] != "reset") && (args[1] != "users") && (args[1] != "agg") && (len(args) < 3) {
+	} else if (args[1] != "addfeed") && (args[1] != "reset") && (args[1] != "users") && (args[1] != "agg") && (len(args) < 3) {
 		fmt.Println("A username is required")
 		os.Exit(1)
 	} else {
