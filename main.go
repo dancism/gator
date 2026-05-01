@@ -3,7 +3,11 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/xml"
 	"fmt"
+	"html"
+	"io"
+	"net/http"
 	"os"
 	"time"
 
@@ -27,6 +31,22 @@ type command struct {
 
 type commands struct {
 	commands map[string]func(*state, command) error
+}
+
+type RSSFeed struct {
+	Channel struct {
+		Title       string    `xml:"title"`
+		Link        string    `xml:"link"`
+		Description string    `xml:"description"`
+		Item        []RSSItem `xml:"item"`
+	} `xml:"channel"`
+}
+
+type RSSItem struct {
+	Title       string `xml:"title"`
+	Link        string `xml:"link"`
+	Description string `xml:"description"`
+	PubDate     string `xml:"pubDate"`
 }
 
 func (c *commands) run(s *state, cmd command) error {
@@ -126,6 +146,45 @@ func handlerGetUsers(s *state, cmd command) error {
 	return nil
 }
 
+func handlerFetchFeed(s *state, cmd command) error {
+	if len(cmd.args) > 1 {
+		fmt.Printf("Too many arguments\n")
+		os.Exit(1)
+	}
+	feed, err := fetchFeed(context.Background(), "https://www.wagslane.dev/index.xml")
+	if err != nil {
+		fmt.Printf("error fetching feed: %v\n", err)
+	}
+	fmt.Print(feed)
+	return nil
+}
+
+func fetchFeed(ctx context.Context, feedURL string) (*RSSFeed, error) {
+	client := &http.Client{}
+	req, err := http.NewRequestWithContext(ctx, "GET", feedURL, nil)
+	if err != nil {
+		fmt.Println("error making the request to the feed url")
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "gator")
+	resp, err := client.Do(req)
+	if err != nil {
+		fmt.Println("error making the request to the feed url")
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	f := RSSFeed{}
+	err = xml.Unmarshal(body, &f)
+	f.Channel.Title = html.UnescapeString(f.Channel.Title)
+	f.Channel.Description = html.UnescapeString(f.Channel.Description)
+	for _, v := range f.Channel.Item {
+		v.Title = html.UnescapeString(v.Title)
+		v.Description = html.UnescapeString(v.Description)
+	}
+	return &f, nil
+}
+
 var commandos commands
 
 func main() {
@@ -144,12 +203,13 @@ func main() {
 	commandos.register("register", handlerRegister)
 	commandos.register("reset", handlerReset)
 	commandos.register("users", handlerGetUsers)
+	commandos.register("agg", handlerFetchFeed)
 
 	args := os.Args
 	if len(args) < 2 {
 		fmt.Println("Not enough arguments were provided")
 		os.Exit(1)
-	} else if (args[1] != "reset") && (args[1] != "users") && (len(args) < 3) {
+	} else if (args[1] != "reset") && (args[1] != "users") && (args[1] != "agg") && (len(args) < 3) {
 		fmt.Println("A username is required")
 		os.Exit(1)
 	} else {
