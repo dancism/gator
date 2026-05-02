@@ -8,3 +8,6 @@ DELETE FROM feeds;
 SELECT *
 FROM feeds
 WHERE url = $1;
+-- name: ListFeeds :many
+SELECT *
+FROM feeds;

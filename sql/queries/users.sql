@@ -9,5 +9,6 @@ WHERE name = $1;
 -- name: DropUsers :exec
 DELETE FROM users;
 -- name: GetUsers :many
-SELECT name
+SELECT name,
+    id
 FROM users;

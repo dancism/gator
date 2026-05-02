@@ -140,10 +140,10 @@ func handlerGetUsers(s *state, cmd command) error {
 		os.Exit(1)
 	} else {
 		for _, v := range users {
-			if s.conf.CurrentUserName == v {
-				fmt.Printf("* %v (current)\n", v)
+			if s.conf.CurrentUserName == v.Name {
+				fmt.Printf("* %v (current)\n", v.Name)
 			} else {
-				fmt.Printf("* %v\n", v)
+				fmt.Printf("* %v\n", v.Name)
 			}
 		}
 	}
@@ -197,6 +197,32 @@ func handlerAddFeed(s *state, cmd command) error {
 	return nil
 }
 
+func handlerListFeeds(s *state, cmd command) error {
+	if len(cmd.args) > 2 {
+		fmt.Printf("Too many arguments provided\n")
+		os.Exit(1)
+	}
+	feeds, err := s.db.ListFeeds(context.Background())
+	if err != nil {
+		fmt.Printf("error querrying db: %v", err)
+		os.Exit(1)
+	}
+	users, err := s.db.GetUsers(context.Background())
+	if err != nil {
+		fmt.Printf("Could not get users from table, error: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("Feeds in the database:")
+	for _, v := range feeds {
+		for _, k := range users {
+			if k.ID == v.UserID.UUID {
+				fmt.Printf("%-16s | %-48s | %-12s |\n", v.Name, v.Url, k.Name)
+			}
+		}
+	}
+	return nil
+}
+
 func fetchFeed(ctx context.Context, feedURL string) (*RSSFeed, error) {
 	client := &http.Client{}
 	req, err := http.NewRequestWithContext(ctx, "GET", feedURL, nil)
@@ -243,12 +269,13 @@ func main() {
 	commandos.register("users", handlerGetUsers)
 	commandos.register("agg", handlerFetchFeed)
 	commandos.register("addfeed", handlerAddFeed)
+	commandos.register("feeds", handlerListFeeds)
 
 	args := os.Args
 	if len(args) < 2 {
 		fmt.Println("Not enough arguments were provided")
 		os.Exit(1)
-	} else if (args[1] != "addfeed") && (args[1] != "reset") && (args[1] != "users") && (args[1] != "agg") && (len(args) < 3) {
+	} else if (args[1] != "feeds") && (args[1] != "addfeed") && (args[1] != "reset") && (args[1] != "users") && (args[1] != "agg") && (len(args) < 3) {
 		fmt.Println("A username is required")
 		os.Exit(1)
 	} else {
