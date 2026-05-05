@@ -98,12 +98,15 @@ func handlerRegister(s *state, cmd command) error {
 	created_at := time.Now()
 	updated_at := time.Now()
 
-	s.db.CreateUser(context.Background(), database.CreateUserParams{
+	_, err = s.db.CreateUser(context.Background(), database.CreateUserParams{
 		ID:        id,
 		Name:      username,
 		CreatedAt: sql.NullTime{Time: created_at, Valid: true},
 		UpdatedAt: sql.NullTime{Time: updated_at, Valid: true},
 	})
+	if err != nil {
+		return err
+	}
 
 	err = s.conf.SetUser(cmd.args[1])
 	if err != nil {
@@ -126,7 +129,11 @@ func handlerReset(s *state, cmd command) error {
 		fmt.Printf("Could not reset feeds table, error: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("Users and feeds table has been dropped\n")
+	if err := s.db.DropFeedFollows(context.Background()); err != nil {
+		fmt.Printf("Could not reset feed_follows table, error: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Users and feeds and feed_follows table has been dropped\n")
 	return nil
 }
 
@@ -185,7 +192,7 @@ func handlerAddFeed(s *state, cmd command) error {
 	created_at := time.Now()
 	updated_at := time.Now()
 
-	s.db.AddFeed(context.Background(), database.AddFeedParams{
+	_, err = s.db.AddFeed(context.Background(), database.AddFeedParams{
 		ID:        id,
 		Name:      name,
 		CreatedAt: sql.NullTime{Time: created_at, Valid: true},
@@ -193,7 +200,78 @@ func handlerAddFeed(s *state, cmd command) error {
 		Url:       url,
 		UserID:    uuid.NullUUID{UUID: user.ID, Valid: true},
 	})
-	fmt.Printf("Feed %v has been added for the user %v\n", cmd.args[1], user.Name)
+	if err != nil {
+		fmt.Printf("Adding feed not possible\n")
+		fmt.Println(err)
+		os.Exit(1)
+	}
+
+	feed, err = s.db.GetFeed(context.Background(), url)
+
+	_, err = s.db.CreateFeedFollow(context.Background(), database.CreateFeedFollowParams{
+		ID:        uuid.New(),
+		CreatedAt: sql.NullTime{Time: created_at, Valid: true},
+		UpdatedAt: sql.NullTime{Time: updated_at, Valid: true},
+		UserID:    uuid.NullUUID{UUID: user.ID, Valid: true},
+		FeedID:    uuid.NullUUID{UUID: feed.ID, Valid: true},
+	})
+	if err != nil {
+		fmt.Printf("Follow not possible\n")
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	fmt.Printf("Feed %v has been added and followed by the user %v\n", cmd.args[1], user.Name)
+	return nil
+}
+
+func handlerFollowFeed(s *state, cmd command) error {
+	if len(cmd.args) < 2 {
+		fmt.Printf("Not enough arguments provided\n")
+		os.Exit(1)
+	}
+	user, err := s.db.GetUser(context.Background(), s.conf.CurrentUserName)
+
+	var empty_url database.Feed
+	feed, err := s.db.GetFeed(context.Background(), cmd.args[1])
+	if feed == empty_url {
+		fmt.Printf("Feed not found\n")
+		os.Exit(1)
+	}
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	follows, err := s.db.GetFeedFollowsForUser(context.Background(), uuid.NullUUID{UUID: user.ID, Valid: true})
+	for _, v := range follows {
+		if v.FeedID.UUID == feed.ID {
+			fmt.Printf("Feed already followed by %v\n", s.conf.CurrentUserName)
+			return nil
+		}
+	}
+
+	fmt.Printf("Feeds followed by %v in the database:\n", s.conf.CurrentUserName)
+	for _, v := range follows {
+		fmt.Printf("%-16s | %-48s | %-12s\n", v.Name_2, v.Url, v.Name)
+	}
+
+	id := uuid.New()
+	created_at := time.Now()
+	updated_at := time.Now()
+
+	_, err = s.db.CreateFeedFollow(context.Background(), database.CreateFeedFollowParams{
+		ID:        id,
+		CreatedAt: sql.NullTime{Time: created_at, Valid: true},
+		UpdatedAt: sql.NullTime{Time: updated_at, Valid: true},
+		UserID:    uuid.NullUUID{UUID: user.ID, Valid: true},
+		FeedID:    uuid.NullUUID{UUID: feed.ID, Valid: true},
+	})
+	if err != nil {
+		fmt.Printf("Follow not possible, perhaps already follwong feed\n")
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	fmt.Printf("Feed %v has been followed by the user %v\n", feed.Name, user.Name)
 	return nil
 }
 
@@ -212,6 +290,10 @@ func handlerListFeeds(s *state, cmd command) error {
 		fmt.Printf("Could not get users from table, error: %v\n", err)
 		os.Exit(1)
 	}
+	if len(feeds) == 0 {
+		fmt.Println("No Feeds in the database")
+		return nil
+	}
 	fmt.Println("Feeds in the database:")
 	for _, v := range feeds {
 		for _, k := range users {
@@ -219,6 +301,30 @@ func handlerListFeeds(s *state, cmd command) error {
 				fmt.Printf("%-16s | %-48s | %-12s |\n", v.Name, v.Url, k.Name)
 			}
 		}
+	}
+	return nil
+}
+
+func handlerListFollows(s *state, cmd command) error {
+	if len(cmd.args) > 2 {
+		fmt.Printf("Too many arguments provided\n")
+		os.Exit(1)
+	}
+	user, err := s.db.GetUser(context.Background(), s.conf.CurrentUserName)
+	if err != nil {
+		fmt.Printf("error: %v\n", err)
+		os.Exit(1)
+	}
+
+	follows, err := s.db.GetFeedFollowsForUser(context.Background(), uuid.NullUUID{UUID: user.ID, Valid: true})
+	if len(follows) == 0 {
+		fmt.Println("No Feeds followed by current user")
+		return nil
+	}
+
+	fmt.Printf("Feeds followed by %v in the database:\n", s.conf.CurrentUserName)
+	for _, v := range follows {
+		fmt.Printf("%-16s | %-48s | %-12s\n", v.Name_2, v.Url, v.Name)
 	}
 	return nil
 }
@@ -270,12 +376,14 @@ func main() {
 	commandos.register("agg", handlerFetchFeed)
 	commandos.register("addfeed", handlerAddFeed)
 	commandos.register("feeds", handlerListFeeds)
+	commandos.register("follow", handlerFollowFeed)
+	commandos.register("following", handlerListFollows)
 
 	args := os.Args
 	if len(args) < 2 {
 		fmt.Println("Not enough arguments were provided")
 		os.Exit(1)
-	} else if (args[1] != "feeds") && (args[1] != "addfeed") && (args[1] != "reset") && (args[1] != "users") && (args[1] != "agg") && (len(args) < 3) {
+	} else if (args[1] == "login") && (len(args) < 3) || (args[1] == "register") && (len(args) < 3) {
 		fmt.Println("A username is required")
 		os.Exit(1)
 	} else {
