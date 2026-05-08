@@ -170,16 +170,12 @@ func handlerFetchFeed(s *state, cmd command) error {
 	return nil
 }
 
-func handlerAddFeed(s *state, cmd command) error {
+func handlerAddFeed(s *state, cmd command, user database.User) error {
 	if len(cmd.args) < 2 {
 		fmt.Printf("Not enough arguments provided\n")
 		os.Exit(1)
 	}
-	user, err := s.db.GetUser(context.Background(), s.conf.CurrentUserName)
-	if err != nil {
-		fmt.Printf("User not found, perhaps not logged in\n")
-		os.Exit(1)
-	}
+
 	name := cmd.args[1]
 	url := cmd.args[2]
 	var empty_url database.Feed
@@ -224,12 +220,11 @@ func handlerAddFeed(s *state, cmd command) error {
 	return nil
 }
 
-func handlerFollowFeed(s *state, cmd command) error {
+func handlerFollowFeed(s *state, cmd command, user database.User) error {
 	if len(cmd.args) < 2 {
 		fmt.Printf("Not enough arguments provided\n")
 		os.Exit(1)
 	}
-	user, err := s.db.GetUser(context.Background(), s.conf.CurrentUserName)
 
 	var empty_url database.Feed
 	feed, err := s.db.GetFeed(context.Background(), cmd.args[1])
@@ -305,21 +300,17 @@ func handlerListFeeds(s *state, cmd command) error {
 	return nil
 }
 
-func handlerListFollows(s *state, cmd command) error {
+func handlerListFollows(s *state, cmd command, user database.User) error {
 	if len(cmd.args) > 2 {
 		fmt.Printf("Too many arguments provided\n")
 		os.Exit(1)
 	}
-	user, err := s.db.GetUser(context.Background(), s.conf.CurrentUserName)
-	if err != nil {
-		fmt.Printf("error: %v\n", err)
-		os.Exit(1)
-	}
-
 	follows, err := s.db.GetFeedFollowsForUser(context.Background(), uuid.NullUUID{UUID: user.ID, Valid: true})
 	if len(follows) == 0 {
 		fmt.Println("No Feeds followed by current user")
 		return nil
+	} else if err != nil {
+		return err
 	}
 
 	fmt.Printf("Feeds followed by %v in the database:\n", s.conf.CurrentUserName)
@@ -355,6 +346,16 @@ func fetchFeed(ctx context.Context, feedURL string) (*RSSFeed, error) {
 	return &f, nil
 }
 
+func middlewareLoggedIn(handler func(s *state, cmd command, user database.User) error) func(*state, command) error {
+	return func(s *state, cmd command) error {
+		user, err := s.db.GetUser(context.Background(), s.conf.CurrentUserName)
+		if err != nil {
+			return err
+		}
+		return handler(s, cmd, user)
+	}
+}
+
 var commandos commands
 
 func main() {
@@ -374,10 +375,11 @@ func main() {
 	commandos.register("reset", handlerReset)
 	commandos.register("users", handlerGetUsers)
 	commandos.register("agg", handlerFetchFeed)
-	commandos.register("addfeed", handlerAddFeed)
+	//commandos.register("addfeed", handlerAddFeed)
 	commandos.register("feeds", handlerListFeeds)
-	commandos.register("follow", handlerFollowFeed)
-	commandos.register("following", handlerListFollows)
+	commandos.register("follow", middlewareLoggedIn(handlerFollowFeed))
+	commandos.register("following", middlewareLoggedIn(handlerListFollows))
+	commandos.register("addfeed", middlewareLoggedIn(handlerAddFeed))
 
 	args := os.Args
 	if len(args) < 2 {

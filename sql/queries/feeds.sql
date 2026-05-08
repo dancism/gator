@@ -31,3 +31,7 @@ SELECT inserted_feed_follow.*,
 FROM inserted_feed_follow
     INNER JOIN feeds ON inserted_feed_follow.feed_id = feeds.id
     INNER JOIN users ON inserted_feed_follow.user_id = users.id;
+-- name: UnfollowFeed :exec
+DELETE FROM feed_follows
+WHERE feed_follows.user_id = $1
+    AND feed_follows.feed_id = $2;
