@@ -245,11 +245,6 @@ func handlerFollowFeed(s *state, cmd command, user database.User) error {
 		}
 	}
 
-	fmt.Printf("Feeds followed by %v in the database:\n", s.conf.CurrentUserName)
-	for _, v := range follows {
-		fmt.Printf("%-16s | %-48s | %-12s\n", v.Name_2, v.Url, v.Name)
-	}
-
 	id := uuid.New()
 	created_at := time.Now()
 	updated_at := time.Now()
@@ -267,6 +262,38 @@ func handlerFollowFeed(s *state, cmd command, user database.User) error {
 		os.Exit(1)
 	}
 	fmt.Printf("Feed %v has been followed by the user %v\n", feed.Name, user.Name)
+	return nil
+}
+
+func handlerUnfollowFeed(s *state, cmd command, user database.User) error {
+	if len(cmd.args) < 2 {
+		fmt.Printf("Not enough arguments provided\n")
+		os.Exit(1)
+	}
+
+	var empty_url database.Feed
+	feed, err := s.db.GetFeed(context.Background(), cmd.args[1])
+	if feed == empty_url {
+		fmt.Printf("Feed not found\n")
+		os.Exit(1)
+	}
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	follows, err := s.db.GetFeedFollowsForUser(context.Background(), uuid.NullUUID{UUID: user.ID, Valid: true})
+	for _, v := range follows {
+		if v.FeedID.UUID == feed.ID {
+			s.db.UnfollowFeed(context.Background(), database.UnfollowFeedParams{
+				UserID: uuid.NullUUID{UUID: user.ID, Valid: true},
+				FeedID: v.FeedID,
+			})
+			fmt.Printf("Feed with URL: %v unfollowed by user: %v\n", v.Url, s.conf.CurrentUserName)
+			return nil
+		}
+	}
+	fmt.Printf("Feed with URL: %v could NOT be unfollowed by user: %v, perhaps already unfollowed\n", cmd.args[1], s.conf.CurrentUserName)
 	return nil
 }
 
@@ -380,6 +407,7 @@ func main() {
 	commandos.register("follow", middlewareLoggedIn(handlerFollowFeed))
 	commandos.register("following", middlewareLoggedIn(handlerListFollows))
 	commandos.register("addfeed", middlewareLoggedIn(handlerAddFeed))
+	commandos.register("unfollow", middlewareLoggedIn(handlerUnfollowFeed))
 
 	args := os.Args
 	if len(args) < 2 {
