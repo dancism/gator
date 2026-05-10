@@ -158,16 +158,76 @@ func handlerGetUsers(s *state, cmd command) error {
 }
 
 func handlerFetchFeed(s *state, cmd command) error {
-	if len(cmd.args) > 1 {
-		fmt.Printf("Too many arguments\n")
+	if len(cmd.args) < 2 {
+		fmt.Printf("Not enough arguments\n")
 		os.Exit(1)
 	}
-	feed, err := fetchFeed(context.Background(), "https://www.wagslane.dev/index.xml")
+	time_between_reqs := cmd.args[1]
+	dur, err := time.ParseDuration(time_between_reqs)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Collecting feeds every %v:\n", dur)
+	ticker := time.NewTicker(dur)
+	for ; ; <-ticker.C {
+		scrapeFeeds(s)
+	}
+	// fmt.Printf("Post within feed %v:\n", feed.Channel.Title)
+	// fmt.Println("------------")
+	// for _, v := range feed.Channel.Item {
+	// 	fmt.Printf("%-64s | %-16s\n", v.Title, v.PubDate)
+	// 	//fmt.Printf("%v\n", v.Description)
+	// }
+	return nil
+}
+
+func scrapeFeeds(s *state) error {
+	feed, err := s.db.GetNextFeedToFetch(context.Background())
+	if err != nil {
+		return err
+	}
+	posts, err := fetchFeed(context.Background(), feed.Url)
 	if err != nil {
 		fmt.Printf("error fetching feed: %v\n", err)
 	}
-	fmt.Print(feed)
+	fmt.Printf("Post within feed %v:\n", posts.Channel.Title)
+	fmt.Println("------------")
+	for _, v := range posts.Channel.Item {
+		fmt.Printf("%-92s | %-16s\n", v.Title, v.PubDate)
+	}
+	err = s.db.MarkFeedFetched(context.Background(), database.MarkFeedFetchedParams{ID: feed.ID, UpdatedAt: sql.NullTime{Time: time.Now(), Valid: true}})
+	if err != nil {
+		fmt.Printf("error: %v\n", err)
+		return err
+	}
 	return nil
+}
+
+func fetchFeed(ctx context.Context, feedURL string) (*RSSFeed, error) {
+	client := &http.Client{}
+	req, err := http.NewRequestWithContext(ctx, "GET", feedURL, nil)
+	if err != nil {
+		fmt.Println("error making the request to the feed url")
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "gator")
+	resp, err := client.Do(req)
+	if err != nil {
+		fmt.Println("error making the request to the feed url")
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	f := RSSFeed{}
+	err = xml.Unmarshal(body, &f)
+	data := &f
+	data.Channel.Title = html.UnescapeString(f.Channel.Title)
+	data.Channel.Description = html.UnescapeString(f.Channel.Description)
+	for i, v := range data.Channel.Item {
+		data.Channel.Item[i].Title = html.UnescapeString(v.Title)
+		data.Channel.Item[i].Description = html.UnescapeString(v.Description)
+	}
+	return data, nil
 }
 
 func handlerAddFeed(s *state, cmd command, user database.User) error {
@@ -347,32 +407,6 @@ func handlerListFollows(s *state, cmd command, user database.User) error {
 	return nil
 }
 
-func fetchFeed(ctx context.Context, feedURL string) (*RSSFeed, error) {
-	client := &http.Client{}
-	req, err := http.NewRequestWithContext(ctx, "GET", feedURL, nil)
-	if err != nil {
-		fmt.Println("error making the request to the feed url")
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "gator")
-	resp, err := client.Do(req)
-	if err != nil {
-		fmt.Println("error making the request to the feed url")
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	f := RSSFeed{}
-	err = xml.Unmarshal(body, &f)
-	f.Channel.Title = html.UnescapeString(f.Channel.Title)
-	f.Channel.Description = html.UnescapeString(f.Channel.Description)
-	for _, v := range f.Channel.Item {
-		v.Title = html.UnescapeString(v.Title)
-		v.Description = html.UnescapeString(v.Description)
-	}
-	return &f, nil
-}
-
 func middlewareLoggedIn(handler func(s *state, cmd command, user database.User) error) func(*state, command) error {
 	return func(s *state, cmd command) error {
 		user, err := s.db.GetUser(context.Background(), s.conf.CurrentUserName)
@@ -408,6 +442,7 @@ func main() {
 	commandos.register("following", middlewareLoggedIn(handlerListFollows))
 	commandos.register("addfeed", middlewareLoggedIn(handlerAddFeed))
 	commandos.register("unfollow", middlewareLoggedIn(handlerUnfollowFeed))
+	//commandos.register("scrape", scrapeFeeds)
 
 	args := os.Args
 	if len(args) < 2 {
