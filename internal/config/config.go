@@ -70,3 +70,12 @@ func (c Config) SetUser(username string) error {
 	}
 	return nil
 }
+
+func (c Config) ResetUser() error {
+	c.CurrentUserName = ""
+	err := write(c)
+	if err != nil {
+		return err
+	}
+	return nil
+}

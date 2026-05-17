@@ -9,13 +9,18 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/dancism/gator/internal/config"
 	"github.com/dancism/gator/internal/database"
 	"github.com/google/uuid"
 	_ "github.com/lib/pq"
+	"github.com/microcosm-cc/bluemonday"
+	"github.com/omeid/pgerror"
 )
+
+var p = bluemonday.StripTagsPolicy()
 
 type state struct {
 	conf *config.Config
@@ -133,7 +138,15 @@ func handlerReset(s *state, cmd command) error {
 		fmt.Printf("Could not reset feed_follows table, error: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("Users and feeds and feed_follows table has been dropped\n")
+	if err := s.db.DropPosts(context.Background()); err != nil {
+		fmt.Printf("Could not reset posts table, error: %v\n", err)
+		os.Exit(1)
+	}
+	err := s.conf.ResetUser()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Users, feeds, feed_follows and posts tables have been dropped\n")
 	return nil
 }
 
@@ -145,6 +158,8 @@ func handlerGetUsers(s *state, cmd command) error {
 	if users, err := s.db.GetUsers(context.Background()); err != nil {
 		fmt.Printf("Could not get users from table, error: %v\n", err)
 		os.Exit(1)
+	} else if len(users) == 0 {
+		fmt.Printf("no users registered\n")
 	} else {
 		for _, v := range users {
 			if s.conf.CurrentUserName == v.Name {
@@ -167,7 +182,7 @@ func handlerFetchFeed(s *state, cmd command) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Collecting feeds every %v:\n", dur)
+	fmt.Printf("Collecting feeds every %v\n", dur)
 	ticker := time.NewTicker(dur)
 	for ; ; <-ticker.C {
 		scrapeFeeds(s)
@@ -182,6 +197,7 @@ func handlerFetchFeed(s *state, cmd command) error {
 }
 
 func scrapeFeeds(s *state) error {
+	const layout = "Mon, 2 Jan 2006 15:04:05 -0700"
 	feed, err := s.db.GetNextFeedToFetch(context.Background())
 	if err != nil {
 		return err
@@ -190,15 +206,41 @@ func scrapeFeeds(s *state) error {
 	if err != nil {
 		fmt.Printf("error fetching feed: %v\n", err)
 	}
-	fmt.Printf("Post within feed %v:\n", posts.Channel.Title)
+	fmt.Printf("Saving Post to DB\n")
 	fmt.Println("------------")
 	for _, v := range posts.Channel.Item {
-		fmt.Printf("%-92s | %-16s\n", v.Title, v.PubDate)
-	}
-	err = s.db.MarkFeedFetched(context.Background(), database.MarkFeedFetchedParams{ID: feed.ID, UpdatedAt: sql.NullTime{Time: time.Now(), Valid: true}})
-	if err != nil {
-		fmt.Printf("error: %v\n", err)
-		return err
+		id := uuid.New()
+		created_at := time.Now()
+		updated_at := time.Now()
+
+		published, err := time.Parse(layout, v.PubDate)
+		if err != nil {
+			fmt.Printf("could not parse time: %v\n", err)
+			os.Exit(1)
+		}
+
+		_, err = s.db.CreatePost(context.Background(), database.CreatePostParams{
+			ID:          id,
+			CreatedAt:   sql.NullTime{Time: created_at, Valid: true},
+			UpdatedAt:   sql.NullTime{Time: updated_at, Valid: true},
+			Title:       sql.NullString{String: v.Title, Valid: true},
+			Url:         v.Link,
+			Description: sql.NullString{String: v.Description, Valid: true},
+			PublishedAt: sql.NullTime{Time: published, Valid: true},
+			FeedID:      uuid.NullUUID{UUID: feed.ID, Valid: true},
+		})
+		if err != nil {
+			if e := pgerror.UniqueViolation(err); e != nil {
+				fmt.Println("Duplicate key found.")
+			} else {
+				fmt.Printf("error saving post: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		err = s.db.MarkFeedFetched(context.Background(), database.MarkFeedFetchedParams{ID: feed.ID, UpdatedAt: sql.NullTime{Time: time.Now(), Valid: true}})
+		if err != nil {
+			fmt.Printf("error marking feed fetched: %v\n", err)
+		}
 	}
 	return nil
 }
@@ -223,6 +265,7 @@ func fetchFeed(ctx context.Context, feedURL string) (*RSSFeed, error) {
 	data := &f
 	data.Channel.Title = html.UnescapeString(f.Channel.Title)
 	data.Channel.Description = html.UnescapeString(f.Channel.Description)
+	//data.Channel.Description = xml.UnescapeString(f.Channel.Description)
 	for i, v := range data.Channel.Item {
 		data.Channel.Item[i].Title = html.UnescapeString(v.Title)
 		data.Channel.Item[i].Description = html.UnescapeString(v.Description)
@@ -407,11 +450,47 @@ func handlerListFollows(s *state, cmd command, user database.User) error {
 	return nil
 }
 
+func handlerBrowse(s *state, cmd command, user database.User) error {
+	var customLimit int
+	var posts []database.GetPostsForUserRow
+	var err error
+
+	if len(cmd.args) >= 2 {
+		customLimit, err = strconv.Atoi(cmd.args[1])
+		if err != nil {
+			fmt.Printf("Could convert limit: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	if customLimit != 0 {
+		posts, err = s.db.GetPostsForUser(context.Background(), database.GetPostsForUserParams{UserID: uuid.NullUUID{UUID: user.ID, Valid: true}, Limit: int32(customLimit)})
+		if err != nil {
+			fmt.Printf("Could get posts: %v\n", err)
+			os.Exit(1)
+		}
+	} else {
+		posts, err = s.db.GetPostsForUser(context.Background(), database.GetPostsForUserParams{UserID: uuid.NullUUID{UUID: user.ID, Valid: true}, Limit: 2})
+		if err != nil {
+			fmt.Printf("Could get posts: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	for _, v := range posts {
+		fmt.Printf("Title: %-32s\n\nDescription: %-48s\nPublication Date: %-12s |\n", v.Title.String, p.Sanitize(v.Description.String), v.PublishedAt.Time)
+	}
+	return nil
+}
+
 func middlewareLoggedIn(handler func(s *state, cmd command, user database.User) error) func(*state, command) error {
 	return func(s *state, cmd command) error {
+		if len(s.conf.CurrentUserName) == 0 {
+			fmt.Println("No user is currently logged in")
+			os.Exit(1)
+		}
 		user, err := s.db.GetUser(context.Background(), s.conf.CurrentUserName)
 		if err != nil {
-			return err
+			fmt.Println(err)
+			os.Exit(1)
 		}
 		return handler(s, cmd, user)
 	}
@@ -442,6 +521,7 @@ func main() {
 	commandos.register("following", middlewareLoggedIn(handlerListFollows))
 	commandos.register("addfeed", middlewareLoggedIn(handlerAddFeed))
 	commandos.register("unfollow", middlewareLoggedIn(handlerUnfollowFeed))
+	commandos.register("browse", middlewareLoggedIn(handlerBrowse))
 	//commandos.register("scrape", scrapeFeeds)
 
 	args := os.Args
